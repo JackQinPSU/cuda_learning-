@@ -1,0 +1,10 @@
+# compiled programs
+bin/
+*.o
+*.exe
+
+# profiler reports (Nsight Systems / Nsight Compute)
+*.nsys-rep
+*.ncu-rep
+*.qdrep
+*.sqlite
