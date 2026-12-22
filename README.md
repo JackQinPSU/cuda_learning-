@@ -20,9 +20,37 @@ For each version this:
 3. saves `results/<version>.csv` and `results/cublas.csv`
 4. redraws `results/gflops.png` from every CSV, and prints a summary at the largest size
 
-Timing uses CUDA events, with a warm-up right before each measurement, averaged over about 200 ms of repeated runs.
-
 `bench.sh` sets `LD_LIBRARY_PATH=/usr/lib/wsl/lib`. Without it, programs linked with cuBLAS fail under WSL with `no CUDA-capable device is detected`, because they load the Linux copy of `libcuda` instead of the WSL one.
+
+## How the comparison with cuBLAS works
+
+All of it is in `gemm/common.cuh`.
+
+**Calling cuBLAS from row-major code.** cuBLAS expects column-major matrices, and this repo uses row-major. A row-major M x N matrix is the same memory as a column-major N x M matrix (its transpose), so row-major `C = A * B` is column-major `C^T = B^T * A^T`. `gemmCublas` swaps A with B and M with N:
+
+```
+cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, N, M, K, &alpha, B, N, A, K, &beta, C, N);
+```
+
+No transposes or copies are needed, and C comes out row-major.
+
+**Same conditions for both.**
+
+- both go through the same `GemmFn` signature and the same timing function
+- same inputs, already on the GPU, with alpha = 1 and beta = 0
+- only the kernel is timed, not copies between host and GPU
+- CUDA events measure GPU time. One warm-up call runs right before each measurement (it absorbs lazy loading, cuBLAS setup and clock ramp-up), then the result is the average over about 200 ms of back-to-back runs (5 to 1000 runs)
+- both are FP32: `cublasSgemm` in its default math mode does not use TF32 tensor cores
+- GFLOPS = 2·M·N·K / time
+
+**Correctness, in two layers.**
+
+1. Small, awkward sizes are checked against a CPU reference, with tolerance 1e-4.
+2. Every benchmark size is checked against cuBLAS, because the CPU would take minutes at 4096. The relative tolerance is 1e-3, because cuBLAS adds the terms in a different order. A size that fails is not timed.
+
+C starts filled with NaN, so a skipped element, or reading C when beta = 0, fails the check. The kernel has already passed the CPU checks, so when it agrees with cuBLAS, that also confirms the cuBLAS call itself (the A/B swap and the leading dimensions).
+
+**Limits.** Square sizes only, alpha = 1 and beta = 0 only, one laptop GPU whose clock moves with temperature and power, and each size runs my kernel first and cuBLAS second.
 
 ## Adding a version
 
@@ -42,6 +70,9 @@ GFLOPS for square matrices (M = N = K).
 |---|---|---|---|---|
 | cuBLAS | NVIDIA's library | 8,647 | 8,042 | 100% |
 | 01_naive | one thread per element of C | 990 | 857 | 11% |
+
+- At 128, both take about 12 µs, so launch overhead dominates, not math. Small sizes say little about a kernel.
+- From 512 up, naive stays near 1,000 GFLOPS while cuBLAS reaches about 8,000. Naive reads a whole row of A and column of B from global memory for every element of C, and gets reuse only from the L1/L2 caches. cuBLAS uses shared memory tiling, register blocking and vectorized loads, which are the next steps in the roadmap.
 
 ## Roadmap
 
