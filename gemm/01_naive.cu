@@ -3,6 +3,8 @@
 #include <math.h>
 #include <chrono>
 #include <cuda_runtime.h>
+#include <cublas_v2.h>
+
 
 #define CUDA_CHECK(call) do {\
     cudaError_t err = call; \
@@ -131,12 +133,40 @@ bool runTest(int M, int N, int K, float alpha, float beta) {
     ms /= reps;
     double gflops = 2.0 * M * N * K / (ms * 1e6);
 
+    // run cuBLAS on the same inputs
+    cublasHandle_t handle;
+    cublasCreate(&handle);
+
+    cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, N, M, K, 
+                &alpha, d_b, N, d_a, K, &beta, d_c, N);     // warmup
+
+    cudaEventRecord(start);
+    for (int i = 0; i < reps; i++) 
+        cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, N, M, K,
+                    &alpha, d_b, N, d_a, K, &beta, d_c, N);
+
+    cudaEventRecord(stop);
+    cudaEventSynchronize(stop);
+
+    float msCublas;
+    cudaEventElapsedTime(&msCublas, start, stop);
+    msCublas /= reps;
+    double gflopsCublas = 2.0 * M * N * K / (msCublas * 1e6);
+
+    cublasDestroy(handle);
+
+
+
     cudaEventDestroy(start);
     cudaEventDestroy(stop);
 
 
 
     bool ok = verify(M, N, h_c, ref);
+
+    printf("[%s] M=%d N=%d K=%d, mine %.1f GFLOPS, cuBLAS %.1f GFLOPS (%.0f%%)\n",
+       ok ? "PASS" : "FAIL", M, N, K, gflops, gflopsCublas,
+       100.0 * gflops / gflopsCublas);
     printf("[%s] M=%d N=%d K=%d alpha=%.1f beta=%.1f, GPU %.3f ms, %.1f GFLOPS\n",
            ok ? "PASS" : "FAIL", M, N, K, alpha, beta, ms, gflops);
 
