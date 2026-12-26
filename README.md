@@ -68,18 +68,20 @@ GFLOPS for square matrices (M = N = K).
 
 | Version | Idea | 1024 | 4096 | % of cuBLAS (4096) |
 |---|---|---|---|---|
-| cuBLAS | NVIDIA's library | 8,647 | 8,042 | 100% |
+| cuBLAS | NVIDIA's library | 8,519 | 8,092 | 100% |
 | 01_naive | one thread per element of C | 990 | 857 | 11% |
+| 02_tiled | copy tiles of A and B to shared memory | 1,252 | 1,147 | 14% |
 
-- At 128, both take about 12 µs, so launch overhead dominates, not math. Small sizes say little about a kernel.
-- From 512 up, naive stays near 1,000 GFLOPS while cuBLAS reaches about 8,000. Naive reads a whole row of A and column of B from global memory for every element of C, and gets reuse only from the L1/L2 caches. cuBLAS uses shared memory tiling, register blocking and vectorized loads, which are the next steps in the roadmap.
+- At 128, every version takes about 11 to 18 µs, so launch overhead dominates, not math. Small sizes say little about a kernel.
+- From 512 up, naive stays near 1,000 GFLOPS while cuBLAS reaches about 8,000. Naive reads a whole row of A and column of B from global memory for every element of C, and gets reuse only from the L1/L2 caches. cuBLAS uses shared memory tiling, register blocking and vectorized loads, which are the steps in the roadmap.
+- Tiling is about 1.3x faster than naive from 1024 up. Every multiply-add still needs 2 loads from shared memory, which likely limits it now. Register tiling reduces those loads.
 
 ## Roadmap
 
 - [x] `vector_add.cu`: first kernel
 - [x] `01_naive`: one thread per element of C
 - [x] benchmark harness, cuBLAS comparison and chart
-- [ ] `02_tiled`: shared memory tiling
+- [x] `02_tiled`: shared memory tiling
 - [ ] `03_1d_register`: each thread computes several elements
 - [ ] `04_2d_register`: each thread computes a small square of C
 - [ ] `05_vectorized`: `float4` loads
