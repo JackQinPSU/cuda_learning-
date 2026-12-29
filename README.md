@@ -77,12 +77,14 @@ GFLOPS for square matrices (M = N = K).
 
 | Version | Idea | 1024 | 4096 | % of cuBLAS (4096) |
 |---|---|---|---|---|
-| cuBLAS | NVIDIA's library | 8,182 | 8,485 | 100% |
+| cuBLAS | NVIDIA's library | 8,321 | 8,165 | 100% |
 | 01_naive | one thread per element of C | 990 | 857 | 10% |
 | 02_tiled | copy tiles of A and B to shared memory | 1,252 | 1,147 | 14% |
-| 03_1d_register | each thread computes several elements of C | 2,492 | 2,341 | 28% |
-| 04_2d_register | each thread computes an 8 x 8 square of C | 3,159 | 3,468 | 41% |
-| 05_padding | pad shared memory to avoid bank conflicts | 3,483 | 3,528 | 42% |
+| 03_1d_register | each thread computes several elements of C | 2,492 | 2,341 | 29% |
+| 04_2d_register | each thread computes an 8 x 8 square of C | 3,159 | 3,468 | 42% |
+| 05_padding | pad shared memory to avoid bank conflicts | 3,483 | 3,528 | 43% |
+| 06_float4 | read shared memory 4 floats at a time | 3,583 | 3,659 | 45% |
+| 07_warp_tiling | each warp computes a 32 x 64 block of C | 3,722 | 3,768 | 46% |
 
 - At 128, 01 and 02 take about 12 µs, mostly launch overhead. 03 to 05 take about 50 µs: one block covers 128 x 128 of C, so the whole matrix is a single block on a single SM and the rest of the GPU sits idle. Small sizes say little about a kernel.
 - From 512 up, naive stays near 1,000 GFLOPS while cuBLAS reaches about 8,000. Naive reads a whole row of A and column of B from global memory for every element of C, and gets reuse only from the L1/L2 caches.
@@ -113,9 +115,70 @@ By this count, the shared memory reads per warp for each k drop from 8 * 2 + 8 *
 | 3072 | 3,403 ± 0.1% | 3,459 ± 0.2% | +1.6% |
 | 4096 | 3,459 ± 0.1% | 3,534 ± 0.1% | +2.1% |
 
-- The gain is real but small at large sizes, so shared memory reads are probably not the main limit there. The next suspect is loading A and B from global memory one float at a time, which `06_vectorized` will test.
+- The gain is real but small at large sizes, so shared memory reads are probably not the main limit there. The next suspect is loading A and B from global memory one float at a time, which is still untested (see [What limits it now](#what-limits-it-now)).
 - Why 1024 gains so much more is still unknown.
 - Below 1024 the noise is larger than the difference.
+
+### Vectorized shared memory reads (06_float4)
+
+Each thread reads `a_frag` and `b_frag` with `float4` loads, so 16 loads per k become 4. This needs two layout changes:
+
+- `As` is transposed to `As[BK][BM]`, so the 8 values of `a_frag` are contiguous. It no longer needs padding.
+- `float4` needs 16-byte alignment, so the padding of `Bs` grows from 1 to 4 floats every 32: `col + col / 32 * 4`.
+
+Global memory is still read one float at a time: a row starts at `r * K`, which is not 16-byte aligned when K is not a multiple of 4.
+
+Measured with `compare.sh`, 5 rounds (GFLOPS, mean and standard deviation):
+
+| Size | 05_padding | 06_float4 | Speedup |
+|---|---|---|---|
+| 512 | 1,739 ± 5.7% | 2,063 ± 0.0% | +18.9% |
+| 1024 | 3,553 ± 0.4% | 3,575 ± 0.7% | +0.6% (unclear) |
+| 1536 | 4,603 ± 0.3% | 5,287 ± 0.2% | +14.9% |
+| 2048 | 3,967 ± 0.3% | 4,320 ± 0.7% | +8.9% |
+| 3072 | 3,457 ± 0.1% | 3,646 ± 0.1% | +5.5% |
+| 4096 | 3,538 ± 0.1% | 3,700 ± 0.1% | +4.6% |
+
+Why 1024 gains almost nothing is still unknown.
+
+### Warp tiling (07_warp_tiling)
+
+Only the mapping from thread to position in C changes. The loading, the outer product and the write back are the same as in 06.
+
+| | Threads in a warp | C area per warp | Different floats per k |
+|---|---|---|---|
+| 06 | 2 x 16 | 16 x 128 | 16 + 128 = 144 |
+| 07 | 4 x 8 | 32 x 64 | 32 + 64 = 96 |
+
+`thread_row` and `thread_col` are now the start of the warp in the block plus the position of the thread in the warp:
+
+```
+thread_row = (warp / (BN / WN)) * WM + (lane / (WN / TN)) * TM
+thread_col = (warp % (BN / WN)) * WN + (lane % (WN / TN)) * TN
+```
+
+Measured with `compare.sh`, 5 rounds (GFLOPS, mean and standard deviation):
+
+| Size | 06_float4 | 07_warp_tiling | Speedup |
+|---|---|---|---|
+| 512 | 2,047 ± 1.7% | 2,083 ± 0.1% | +1.8% |
+| 1024 | 3,560 ± 1.8% | 3,680 ± 1.3% | +3.4% |
+| 1536 | 5,300 ± 0.2% | 5,446 ± 0.1% | +2.8% |
+| 2048 | 4,366 ± 0.4% | 4,349 ± 0.8% | -0.4% (unclear) |
+| 3072 | 3,665 ± 0.1% | 3,721 ± 0.1% | +1.5% |
+| 4096 | 3,682 ± 0.9% | 3,768 ± 0.0% | +2.4% |
+
+- A third less distinct data per k gains only 1.5% to 2.4% at 3072 and 4096.
+- At 1024 the speedup ranged from +0.1% to +7.0% between rounds, so its size is uncertain.
+
+### What limits it now
+
+07 reaches 60% of cuBLAS at 1536, but only 46% at 4096. These explanations come from counting operations in the code, not from a profiler:
+
+- **Global memory, at large sizes.** For every 8 values of k, a block reads 8 KB of A and B and does about 262K floating point operations, or 32 FLOP per byte. At 256 GB/s of memory bandwidth that caps the kernel near 8,200 GFLOPS if nothing hits the L2 cache. The drop after 1536 fits this, since larger matrices no longer fit in the cache.
+- **Loading and computing take turns.** Every 8 values of k, all threads load, wait at `__syncthreads()`, compute, and wait again. Little is computed while data is loading.
+- **Shared memory reads, probably not the main limit at large sizes.** 05 cut the read passes to a third and 07 cut the distinct data by a third, and each gained only about 2% at 4096.
+- **Idle SMs, at small sizes.** A 512 matrix is only 16 blocks, and this GPU has 24 SMs.
 
 ## Roadmap
 
@@ -127,5 +190,9 @@ By this count, the shared memory reads per warp for each k drop from 8 * 2 + 8 *
 - [x] `04_2d_register`: each thread computes a small square of C
 - [x] `05_padding`: pad shared memory to avoid bank conflicts
 - [x] `compare.sh`: repeated runs with mean and spread
-- [ ] `06_vectorized`: `float4` loads
-- [ ] `07_warp_tiling`: a squarer block of C per warp, so it needs less distinct data
+- [x] `06_float4`: `float4` reads from shared memory
+- [x] `07_warp_tiling`: a squarer block of C per warp, so it needs less distinct data
+- [ ] larger `BK`: fewer syncs per multiply-add
+- [ ] double buffering: load the next tiles while computing on the current ones
+- [ ] `float4` loads from global memory, with a fallback when K or N is not a multiple of 4
+- [ ] profile with Nsight Compute to check the explanations above
