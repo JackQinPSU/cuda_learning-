@@ -159,8 +159,8 @@ def main():
         handles.append(Line2D([], [], color=color_for(v), linewidth=2, **marker))
         names.append(v)
     fig.legend(handles, names, loc="upper left", bbox_to_anchor=(0.065, 0.885),
-               ncol=len(names), frameon=False, fontsize=9, labelcolor=INK,
-               handlelength=2.4, columnspacing=1.6)
+               ncol=len(names), frameon=False, fontsize=8.5, labelcolor=INK,
+               handlelength=1.8, handletextpad=0.5, columnspacing=1.1)
 
     os.makedirs(RESULTS, exist_ok=True)
     fig.savefig(OUT, facecolor="white")
